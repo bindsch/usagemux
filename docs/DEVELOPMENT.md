@@ -67,6 +67,9 @@ repository or required by `make check`.
 | `src/backend.ts` | Discovery, environment, process execution, limits. |
 | `src/normalize*.ts`, `src/types.ts` | Upstream normalization (entry point, windows, dates, shared readers) and public data types. |
 | `src/snapshot.ts` | Concurrent collection and provider statuses. |
+| `src/cache.ts` | Readings shared across processes: TTL, locking, trust checks. |
+| `src/cache-entry.ts` | The shared reading's file format: version, key, and validation on read. |
+| `src/flock.ts` | Non-blocking exclusive `flock` through `bun:ffi`; the kernel frees it when the holder dies. |
 | `src/format.ts` | Text and JSON formatting. |
 | `scripts/` | Maintenance scripts, including the coverage floor check. |
 | `tests/` | Unit tests and executable fixtures. |

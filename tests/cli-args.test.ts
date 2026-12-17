@@ -43,6 +43,11 @@ describe("CLI arguments", () => {
     });
   });
 
+  test("--fresh is off by default and on when given", () => {
+    expect(parseCliArgs(["snapshot", "--client", "codex"])).toMatchObject({ fresh: false });
+    expect(parseCliArgs(["snapshot", "--fresh", "--client", "codex"])).toMatchObject({ fresh: true });
+  });
+
   test("rejects conflicting and invalid arguments", () => {
     expect(() =>
       parseCliArgs(["snapshot", "--all", "--client", "codex"]),

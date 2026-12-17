@@ -1,0 +1,6 @@
+#!/bin/sh
+# Appends one line per launch to $USAGEMUX_TEST_COUNTER, waits so that
+# concurrent callers overlap, then prints a valid codex reading.
+[ -n "${USAGEMUX_TEST_COUNTER:-}" ] && echo "$$" >> "$USAGEMUX_TEST_COUNTER"
+/bin/sleep 0.5
+echo '{"provider":"codex","usage":{"primary":{"usedPercent":25}}}'

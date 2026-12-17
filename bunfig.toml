@@ -1,0 +1,4 @@
+# Test configuration only. The installed launcher uses bunfig.runtime.toml,
+# so this file never applies to a real run.
+[test]
+preload = ["./tests/setup.ts"]

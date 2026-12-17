@@ -49,7 +49,7 @@ are ISO 8601 UTC strings. Missing optional upstream values generally become null
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | string, exactly `"1"` | Envelope version. |
-| `generatedAt` | timestamp string | Captured before backend discovery and fetching; not a provider measurement timestamp. |
+| `generatedAt` | timestamp string | Captured before backend discovery and fetching, or, when a [shared reading](CLI.md#shared-readings) is reused, the earlier of that capture time and the oldest reading used. Not a provider measurement timestamp. |
 | `results` | result array | One result per selected client, in selection order. |
 | `results[].client` | string | Selected client name. |
 | `provider` | string or null | Mapped provider; null only for `not-applicable`. |

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { CodexBarBackend, type UsageBackend } from "./backend";
+import { createDefaultCache, type UsageCache } from "./cache";
 import {
   CLIENT_TIMEOUT_MS,
   MAX_TIMEOUT_SECONDS,
@@ -16,7 +17,7 @@ const UNEXPECTED_EXIT_CODE = 1;
 const PACKAGE_VERSION = readPackageVersion();
 
 export const HELP_TEXT = `Usage:
-  usagemux snapshot [--client <client> ... | --all] [--format json|text] [--timeout <seconds>]
+  usagemux snapshot [--client <client> ... | --all] [--format json|text] [--timeout <seconds>] [--fresh]
   usagemux --help | -h
   usagemux snapshot --help | -h
   usagemux --version | -v
@@ -26,11 +27,13 @@ Options:
   --all               Select every supported client; mutually exclusive with --client.
   --format <format>    Output format: text (default) or json.
   --timeout <seconds>  Override every selected client's timeout: >0 to ${MAX_TIMEOUT_SECONDS} seconds; fractions allowed.
+  --fresh             Take a new reading instead of reusing one from the shared cache.
 
 With no selection, every supported client is selected, exactly as with --all.
 Default timeouts: ${CLIENT_TIMEOUT_MS.codex / 1000} seconds generally, ${CLIENT_TIMEOUT_MS.claude / 1000} for claude, ${CLIENT_TIMEOUT_MS.agy / 1000} for agy.
 Retry one client with --client <name> --timeout <seconds>.
 Providers run in parallel; the snapshot waits for the slowest provider.
+Readings are shared across processes for USAGEMUX_CACHE_TTL seconds (default 60, 0 turns it off).
 Value options accept --option=value; the last format or timeout value wins.
 Help and version accept only the standalone forms above, without other options.
 
@@ -43,6 +46,7 @@ export interface ParsedSnapshotArgs {
   clients: Client[];
   format: "json" | "text";
   timeoutMs?: number;
+  fresh: boolean;
 }
 
 export type ParsedCliArgs =
@@ -59,6 +63,10 @@ export interface CliDependencies {
   backend?: UsageBackend;
   now?: () => Date;
   io?: CliIo;
+  /** Null turns the cache off. Absent: the shared file cache, unless a test
+   * injected a backend, whose readings must not reach the real cache. */
+  cache?: UsageCache | null;
+  environment?: NodeJS.ProcessEnv;
 }
 
 export class CliUsageError extends Error {
@@ -85,6 +93,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
 
   const clients: Client[] = [];
   let all = false;
+  let fresh = false;
   let format: "json" | "text" = "text";
   let timeoutSeconds: number | undefined;
 
@@ -93,6 +102,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
 
     if (argument === "--all") {
       all = true;
+      continue;
+    }
+    if (argument === "--fresh") {
+      fresh = true;
       continue;
     }
     if (argument === "--client" || argument.startsWith("--client=")) {
@@ -147,6 +160,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     clients: clients.length > 0 ? clients : [...SUPPORTED_CLIENTS],
     format,
     timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000,
+    fresh,
   };
 }
 
@@ -167,9 +181,15 @@ export async function main(
       return 0;
     }
 
+    const cache = dependencies.cache !== undefined
+      ? dependencies.cache
+      : dependencies.backend !== undefined
+        ? null
+        : createDefaultCache(dependencies.environment ?? process.env, parsed.fresh);
     const snapshot = await createSnapshot(parsed, {
       backend: dependencies.backend ?? new CodexBarBackend(),
       now: dependencies.now,
+      cache,
     });
     io.stdout(
       parsed.format === "json"

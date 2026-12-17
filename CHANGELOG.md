@@ -7,7 +7,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- Readings are shared across processes. Each client's reading is kept for
+  `USAGEMUX_CACHE_TTL` seconds (default 60; `0` turns the cache off) in
+  `~/Library/Caches/usagemux` on macOS or `${XDG_CACHE_HOME:-~/.cache}/usagemux`
+  elsewhere (`USAGEMUX_CACHE_DIR` overrides). A kernel lock (`flock`) lets
+  one process fetch while concurrent callers wait for its reading; a waiter
+  whose timeout passes first gets a timeout error and starts no fetch. A
+  failed reading is kept for at most 15 seconds and is reused only by a
+  caller whose timeout is within a quarter second of the time its fetch had.
+  An account switch inside a harness is not part of the key: after one, use
+  `--fresh` or wait out the TTL. Cache files untouched for a day are
+  removed. Before this, every caller started
+  its own CodexBar fetch, and each Claude fetch starts a `claude` process:
+  under an agent fan-out that was about 25 a minute.
+- `--fresh` skips readings whose fetch started before the process did;
+  `--fresh` callers that start before a fetch begins share it, and its
+  reading is cached.
+
+### Changed
+
+- `generatedAt` is the earlier of the snapshot's start and its oldest
+  reading when a cached reading is reused, so a caller's age check sees how old the
+  numbers are.
 
 ## [1.1.0] - 2026-11-16
 

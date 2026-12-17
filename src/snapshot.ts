@@ -11,6 +11,7 @@ import {
   BackendUnavailableError,
   type UsageBackend,
 } from "./backend";
+import { cacheKey, type UsageCache } from "./cache";
 import { normalizeCodexBarPayload } from "./normalize";
 import type { UsageResult, UsageSnapshot } from "./types";
 
@@ -25,6 +26,8 @@ export interface SnapshotOptions {
 export interface SnapshotDependencies {
   backend: UsageBackend;
   now?: () => Date;
+  /** Shares readings across processes; null or absent fetches every time. */
+  cache?: UsageCache | null;
 }
 
 export async function createSnapshot(
@@ -66,19 +69,34 @@ export async function createSnapshot(
   // snapshot; every provider call reuses them.
   const environment = await dependencies.backend.buildEnvironment();
 
-  const results = await Promise.all(
-    options.clients.map((client) =>
-      collectClientResult(
-        client,
-        executable,
-        options.timeoutMs ?? CLIENT_TIMEOUT_MS[client],
-        dependencies.backend,
-        environment,
-      ),
-    ),
+  const cache = dependencies.cache ?? null;
+  const readings = await Promise.all(
+    options.clients.map(async (client) => {
+      const timeoutMs = options.timeoutMs ?? CLIENT_TIMEOUT_MS[client];
+      // The backend gets the time left; the timeout advice names what the
+      // caller asked for, so a 300 s request is not told to raise it.
+      const fetch = (budgetMs: number = timeoutMs) =>
+        collectClientResult(client, executable, budgetMs, dependencies.backend, environment, timeoutMs);
+      if (cache === null || CLIENT_PROVIDERS[client] === null) {
+        return { fetchedAt: null, result: await fetch() };
+      }
+      return cache.getOrFetch(cacheKey(client, executable, environment), timeoutMs, fetch, () =>
+        waitTimeoutResult(client, CLIENT_PROVIDERS[client]!, timeoutMs));
+    }),
   );
 
-  return { schemaVersion: "1", generatedAt, results };
+  // A reused reading makes the snapshot as old as its oldest reading, so a
+  // caller's age check still sees how old the numbers are.
+  const oldest = readings.reduce<number>(
+    (earliest, { fetchedAt }) =>
+      fetchedAt === null ? earliest : Math.min(earliest, fetchedAt.getTime()),
+    Date.parse(generatedAt),
+  );
+  return {
+    schemaVersion: "1",
+    generatedAt: new Date(oldest).toISOString(),
+    results: readings.map(({ result }) => result),
+  };
 }
 
 export function determineExitCode(snapshot: UsageSnapshot): 0 | 69 {
@@ -97,6 +115,7 @@ async function collectClientResult(
   timeoutMs: number,
   backend: UsageBackend,
   environment: Record<string, string>,
+  requestedTimeoutMs: number = timeoutMs,
 ): Promise<UsageResult> {
   const provider = CLIENT_PROVIDERS[client];
   if (provider === null) {
@@ -124,9 +143,21 @@ async function collectClientResult(
     return errorResult(
       client,
       provider,
-      withErrorRemedy(client, message, { origin: "usagemux", timeoutMs, ownTimeout: error instanceof BackendTimeoutError }),
+      withErrorRemedy(client, message, { origin: "usagemux", timeoutMs: requestedTimeoutMs, ownTimeout: error instanceof BackendTimeoutError }),
     );
   }
+}
+
+/** The result for a caller whose timeout passed while another usagemux
+ * process was still fetching the same reading: the same status and retry
+ * remedy as its own fetch timing out, with a message that names the wait. */
+function waitTimeoutResult(client: Client, provider: string, timeoutMs: number): UsageResult {
+  const message = `Timed out after ${timeoutMs}ms waiting for another usagemux process's reading.`;
+  return errorResult(
+    client,
+    provider,
+    withErrorRemedy(client, message, { origin: "usagemux", timeoutMs, ownTimeout: true }),
+  );
 }
 
 function notApplicableResult(client: Client): UsageResult {
