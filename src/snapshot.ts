@@ -160,7 +160,7 @@ function waitTimeoutResult(client: Client, provider: string, timeoutMs: number):
   );
 }
 
-function notApplicableResult(client: Client): UsageResult {
+export function notApplicableResult(client: Client): UsageResult {
   return {
     client,
     provider: null,
@@ -176,7 +176,7 @@ function notApplicableResult(client: Client): UsageResult {
   };
 }
 
-function unavailableResult(
+export function unavailableResult(
   client: Client,
   provider: string,
   message: string,

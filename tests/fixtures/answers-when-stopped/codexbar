@@ -1,0 +1,6 @@
+#!/bin/bash
+# Appends its pid to $USAGEMUX_TEST_COUNTER once it runs, and prints a
+# structured error when it is told to stop.
+trap 'echo "[{\"provider\":\"codex\",\"error\":{\"message\":\"stopped\"}}]"; exit 1' TERM
+echo "$$" >> "$USAGEMUX_TEST_COUNTER"
+while :; do /bin/sleep 0.05; done

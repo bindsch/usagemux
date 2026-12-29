@@ -1,12 +1,13 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
+import { KIMI_AGED_OUT_MESSAGE } from "./clients";
 import { USAGE_STATUSES, type UsageResult } from "./types";
 
 /** The on-disk format of one shared reading (src/cache.ts): reading and
  * validating it. Bump ENTRY_VERSION on any change to the format. */
 
-export const ENTRY_VERSION = 4;
+export const ENTRY_VERSION = 5;
 /** The largest magnitude a Date accepts, in milliseconds. */
 const MAX_DATE_MS = 8.64e15;
 
@@ -19,6 +20,37 @@ export interface CacheEntry {
    * caller that allows longer. */
   timeoutMs: number;
   result: UsageResult;
+  /** Failed fetches in a row, this one included; 0 for a success. */
+  failures: number;
+  /** For a failure: the last successful reading, kept so that a stored read
+   * still has an answer. */
+  good: StoredReading | null;
+}
+
+export interface StoredReading {
+  fetchedAtMs: number;
+  result: UsageResult;
+}
+
+export interface CacheHit {
+  fetchedAt: Date;
+  result: UsageResult;
+}
+
+export interface StoredRead {
+  /** The last successful reading, or the last failure when there is none. */
+  hit: CacheHit | null;
+  /** Whether a new reading should be taken now. */
+  refreshDue: boolean;
+  /** The cache folder, when it cannot be used. */
+  refusedDirectory?: string;
+}
+
+/** What a stored read needs: no method waits, and none starts a fetch. */
+export interface StoredCache {
+  readStored(key: string): StoredRead;
+  /** True for one caller at a time: that caller starts the refresh. */
+  claimRefresh(key: string): boolean;
 }
 
 /** Returns an entry only when the file is ours, not writable by others,
@@ -43,7 +75,9 @@ export function readEntry(entryPath: string): CacheEntry | null {
       fetchedAtMs?: unknown;
       completedAtMs?: unknown;
       timeoutMs?: unknown;
-      result?: { client?: unknown; status?: unknown; windows?: unknown };
+      result?: unknown;
+      failures?: unknown;
+      good?: { fetchedAtMs?: unknown; result?: unknown } | null;
     };
     if (
       parsed.version !== ENTRY_VERSION ||
@@ -54,9 +88,11 @@ export function readEntry(entryPath: string): CacheEntry | null {
       !isDateMs(parsed.fetchedAtMs) ||
       !isDateMs(parsed.completedAtMs) ||
       !Number.isFinite(parsed.timeoutMs) ||
-      typeof parsed.result !== "object" ||
-      parsed.result === null ||
-      !isUsageResult(parsed.result)
+      !isUsageResult(parsed.result) ||
+      !Number.isSafeInteger(parsed.failures) ||
+      (parsed.failures as number) < 0 ||
+      (parsed.good !== null &&
+        (!isDateMs(parsed.good?.fetchedAtMs) || !isUsageResult(parsed.good?.result) || parsed.good.result.status !== "ok"))
     ) {
       return null;
     }
@@ -64,7 +100,9 @@ export function readEntry(entryPath: string): CacheEntry | null {
       fetchedAtMs: parsed.fetchedAtMs as number,
       completedAtMs: parsed.completedAtMs as number,
       timeoutMs: parsed.timeoutMs as number,
-      result: parsed.result as UsageResult,
+      result: parsed.result,
+      failures: parsed.failures as number,
+      good: parsed.good as StoredReading | null,
     };
   } catch {
     return null;
@@ -77,6 +115,7 @@ export function readEntry(entryPath: string): CacheEntry | null {
  * that fails it (a corrupted entry, a writer bug that kept the version) is
  * a miss, never an output or a crash. */
 function isUsageResult(value: unknown): value is UsageResult {
+  if (typeof value !== "object" || value === null) return false;
   const result = value as Record<string, unknown>;
   const text = (field: unknown) => field === null || typeof field === "string";
   const percent = (field: unknown) => field === null || (typeof field === "number" && Number.isFinite(field));
@@ -108,3 +147,24 @@ export function ownedByMe(uid: number): boolean {
   return typeof process.getuid !== "function" || uid === process.getuid();
 }
 
+export function isFailure(result: UsageResult): boolean {
+  return result.status !== "ok" && result.status !== "not-applicable";
+}
+
+export function lastGood(entry: CacheEntry): StoredReading | null {
+  return entry.result.status === "ok" ? { fetchedAtMs: entry.fetchedAtMs, result: entry.result } : entry.good;
+}
+
+/** A result as it goes to disk. An `error` can quote CodexBar's output, which
+ * may hold anything, so only text that usagemux wrote itself is stored. */
+export function withStorableMessage(result: UsageResult): UsageResult {
+  if (result.status !== "error") return result;
+  const message = result.message ?? "";
+  if (/^CodexBar timed out after \d+(\.\d+)?ms\./.test(message)) return result;
+  return {
+    ...result,
+    message: message.includes(KIMI_AGED_OUT_MESSAGE)
+      ? KIMI_AGED_OUT_MESSAGE
+      : `The last reading of ${result.client} failed. Its error text is not stored; see it with: usagemux snapshot --client ${result.client} --fresh`,
+  };
+}

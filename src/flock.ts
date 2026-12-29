@@ -21,6 +21,13 @@ export function firstLoadable<A, T>(names: readonly string[], open: (name: strin
   throw failure;
 }
 
+/** Opens the system's C library. */
+export function openLibc<T extends Parameters<typeof dlopen>[1]>(symbols: T): ReturnType<typeof dlopen<T>> {
+  return process.platform === "darwin"
+    ? dlopen("/usr/lib/libSystem.B.dylib", symbols)
+    : firstLoadable(LINUX_LIBC_NAMES, dlopen<T>, symbols);
+}
+
 let native: ReturnType<typeof loadNative> | undefined;
 
 function loadNative() {
@@ -31,8 +38,7 @@ function loadNative() {
     flock: { args: ["int", "int"], returns: "int" },
     [process.platform === "darwin" ? "__error" : "__errno_location"]: { args: [], returns: "ptr" },
   } as const;
-  if (process.platform === "darwin") return dlopen("/usr/lib/libSystem.B.dylib", symbols);
-  return firstLoadable(LINUX_LIBC_NAMES, dlopen, symbols);
+  return openLibc(symbols);
 }
 
 /** One non-blocking attempt at an exclusive flock on `descriptor`: true

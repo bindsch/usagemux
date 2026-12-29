@@ -10,10 +10,11 @@ import {
   resolve,
 } from "node:path";
 
+import { haltIfStopping, watchCall } from "./process-tree";
+
 export const CODEXBAR_EXECUTABLE = "codexbar";
 export const MAX_OUTPUT_BYTES = 512 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 8 * 1024;
-const PROCESS_TERMINATION_GRACE_MS = 250;
 const CLEANUP_WAIT_CAP_MS = 2_000;
 const FORBIDDEN_ENV_NAMES = new Set([
   "BASH_ENV",
@@ -163,6 +164,7 @@ export async function runCodexBar(
     executable,
     process.cwd(),
   );
+  await haltIfStopping();
   let processHandle: ReturnType<typeof Bun.spawn>;
   const useProcessGroup = process.platform !== "win32";
   try {
@@ -190,6 +192,7 @@ export async function runCodexBar(
     );
   }
 
+  const call = watchCall(processHandle.pid, processHandle.exited);
   const stdoutStream = processHandle.stdout;
   const stderrStream = processHandle.stderr;
   if (
@@ -198,6 +201,7 @@ export async function runCodexBar(
     !stderrStream ||
     typeof stderrStream === "number"
   ) {
+    call.release();
     signalProcess(processHandle, "SIGKILL", useProcessGroup);
     throw new BackendUnavailableError("CodexBar output pipes were unavailable.");
   }
@@ -217,7 +221,6 @@ export async function runCodexBar(
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
-      signalProcess(processHandle, "SIGTERM", useProcessGroup);
       reject(new BackendTimeoutError(`CodexBar timed out after ${timeoutMs}ms.`));
     }, timeoutMs);
   });
@@ -230,6 +233,8 @@ export async function runCodexBar(
 
     const payload = parseBackendJson(stdout, provider);
 
+    // A provider may still answer while a stop signal ends it.
+    await haltIfStopping();
     if (exitCode !== 0) {
       if (payload !== null) {
         return payload;
@@ -249,10 +254,12 @@ export async function runCodexBar(
     }
     return payload;
   } catch (error) {
-    if (error instanceof BackendTimeoutError) {
-      await Bun.sleep(PROCESS_TERMINATION_GRACE_MS);
+    if (useProcessGroup) {
+      await call.end();
+    } else {
+      signalProcess(processHandle, "SIGKILL", false);
     }
-    signalProcess(processHandle, "SIGKILL", useProcessGroup);
+    await haltIfStopping();
     // A descendant outside the process group can keep a pipe open forever.
     // Wait for the readers at most a fixed cap; if the cap fires, cancel the
     // streams so the pending reads release and the command can exit.
@@ -287,6 +294,7 @@ export async function runCodexBar(
     }
     throw error;
   } finally {
+    call.release();
     if (timeout) {
       clearTimeout(timeout);
     }

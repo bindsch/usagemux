@@ -93,23 +93,35 @@ than the sum of the provider times, plus preparation and cleanup.
 | stdout | 512 KiB (524,288 bytes) per provider call. |
 | stderr | A separate 512 KiB limit per provider call. |
 | Failure detail | Trimmed stderr is limited to the first 8,192 JavaScript string code units, followed by an ellipsis if truncated, when a nonzero exit has no non-null JSON payload. |
-| Timeout grace | 250 ms after SIGTERM, then SIGKILL and cleanup. |
+| Timeout grace | Up to 1 second after SIGTERM, shorter when all processes have ended, then SIGKILL and cleanup. |
 | Cleanup cap | After SIGKILL, cleanup waits at most 2 seconds for the original process and output readers, then cancels the output streams and releases the call with its error. |
 
 Structured JSON error messages are subject to the stdout byte limit, not the
 8,192-unit stderr detail limit. Malformed JSON takes precedence over failure
 stderr; see [error interpretation](PROTOCOL.md#errors-and-escaping).
 
-On macOS and Linux, each call starts a detached process group. A timeout
-signals the original group with SIGTERM, then SIGKILL after the grace period.
-Output overflow and other caught execution errors trigger SIGKILL without
-that grace period. Signaling falls back to the original process if group
-signaling fails.
+On macOS and Linux, each call starts a detached process group. CodexBar puts
+every provider CLI it starts in a process group or session of its own, so a
+signal to the first group does not reach them. At the timeout, usagemux
+therefore lists CodexBar's living descendants, sends SIGTERM to the group and
+to each of them, waits up to 1 second for them to end, and sends SIGKILL to
+those that are left. The same happens on output overflow, and when usagemux
+itself receives SIGTERM, SIGINT, or SIGHUP; it then exits with 128 plus the
+signal number. A signal that was ignored when usagemux started, as under
+`nohup`, stays ignored. Once CodexBar itself has exited, only what is
+left of its process group is ended.
 
-Descendants that leave the original process group are outside this mechanism.
+This is a best effort, not a guarantee. usagemux finds the programs through
+their parents and CodexBar's process group, and neither macOS nor Linux tells
+it about one that has left both. So these can outlive the timeout: a program
+whose parent ended before it, for example a daemon started from a login
+shell's startup file; a program in another group once CodexBar has exited; and
+one that starts a session of its own, or a child in one, while it is being
+stopped. usagemux 1.2.0 stopped none of them. And a usagemux that receives SIGKILL
+cannot stop anything: CodexBar then runs until its own limits end it.
 Cleanup waits for the original process and output readers for at most
 2 seconds after SIGKILL. If the cap fires, the output streams are canceled,
-which closes the pipes and lets the call return while the escaped descendant
+which closes the pipes and lets the call return while such a descendant
 is still running. The cap's timer is cleared once cleanup settles, so a call
 whose cleanup finishes early does not keep the process alive until the cap.
 Discovery, environment preparation, spawning, and cleanup are outside the

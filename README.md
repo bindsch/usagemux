@@ -36,7 +36,12 @@ updates, removal, and launcher troubleshooting.
 usagemux snapshot
 usagemux snapshot --client codex --client claude --format json
 usagemux snapshot --all --timeout 90
+usagemux snapshot --client codex --cached --format json
 ```
+
+`--cached` answers at once from the last stored reading and never waits for a
+provider. Use it before starting another program; see
+[stored reads](docs/CLI.md#stored-reads).
 
 The default selects every supported client, including `agy`, exactly as `--all`.
 Default timeouts are 10 seconds generally, 60 for `claude`, and 90 for `agy`.
@@ -65,6 +70,7 @@ Provider errors can accompany exit code zero; integrations must inspect
 - [CLI reference](docs/CLI.md): syntax, defaults, text output, exit codes.
 - [JSON protocol](docs/PROTOCOL.md): schema, normalization, consumer example.
 - [Providers](docs/PROVIDERS.md): mappings, credentials, known limitations.
+- [Requirements](docs/REQUIREMENTS.md): the rules every change must keep.
 - [Backend reference](docs/BACKEND.md): discovery, trust rules, resource limits.
 - [Development](docs/DEVELOPMENT.md): checks and optional contributor hooks.
 - [Changelog](CHANGELOG.md): release history and unreleased changes.

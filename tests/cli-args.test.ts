@@ -46,6 +46,9 @@ describe("CLI arguments", () => {
   test("--fresh is off by default and on when given", () => {
     expect(parseCliArgs(["snapshot", "--client", "codex"])).toMatchObject({ fresh: false });
     expect(parseCliArgs(["snapshot", "--fresh", "--client", "codex"])).toMatchObject({ fresh: true });
+    expect(parseCliArgs(["snapshot", "--client", "codex"])).toMatchObject({ cached: false });
+    expect(parseCliArgs(["snapshot", "--cached", "--client", "codex"])).toMatchObject({ cached: true, fresh: false });
+    expect(() => parseCliArgs(["snapshot", "--cached", "--fresh"])).toThrow("--fresh cannot be combined with --cached.");
   });
 
   test("rejects conflicting and invalid arguments", () => {

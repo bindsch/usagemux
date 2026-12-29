@@ -1,25 +1,30 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
   fstatSync,
   lstatSync,
   mkdirSync,
+  ftruncateSync,
   openSync,
+  readFileSync,
   readdirSync,
-    renameSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
   type Stats,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { tryExclusiveFlock } from "./flock";
-import { ENTRY_VERSION, ownedByMe, readEntry, type CacheEntry } from "./cache-entry";
+import { ENTRY_VERSION, isFailure, lastGood, ownedByMe, readEntry, withStorableMessage,
+  type CacheEntry, type CacheHit, type StoredCache, type StoredRead } from "./cache-entry";
 import type { UsageResult } from "./types";
 
-export { readEntry, type CacheEntry } from "./cache-entry";
+export { cacheKey } from "./cache-key";
+export { readEntry, type CacheEntry, type CacheHit, type StoredCache, type StoredRead } from "./cache-entry";
 
 /** A shared, per-client reading cache across usagemux processes.
  *
@@ -44,15 +49,18 @@ export const FAILURE_REUSE_SLACK_MS = 250;
 /** Cache files untouched this long are removed. */
 export const PRUNE_AGE_MS = 86_400_000;
 const MAX_LOCK_RETRIES = 3;
+/** A stored read starts a refresh only when the last attempt is this old: a
+ * refresh can start a full provider CLI, which may refresh the user's login.
+ * The age doubles for each further failure in a row, up to the maximum. */
+export const REFRESH_AGE_MS = 600_000;
+export const MAX_RETRY_MS = 3_600_000;
+/** A refresh that was claimed but has not taken the lock after this long is
+ * taken to have died, and another reader may start one. */
+export const CLAIM_MS = 30_000;
 /** The file names this cache writes: `<client>-<32 hex>` plus `.json`,
  * `.lock`, or a temporary `.json.<pid>.<12 hex>.tmp`. */
 const CACHE_FILE = /^([a-z0-9]+-[0-9a-f]{32})(\.json|\.lock|\.json\.\d+\.[0-9a-f]{12}\.tmp)$/;
 
-
-export interface CacheHit {
-  fetchedAt: Date;
-  result: UsageResult;
-}
 
 export interface UsageCache {
   /** Returns a reading no older than its TTL, fetching it when needed with
@@ -82,28 +90,6 @@ export interface FileCacheOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Takes the lock on an open descriptor; a test seam. */
   lock?: (descriptor: number) => boolean;
-}
-
-/** Environment variables that select an account, a credential, or (PATH)
- * which provider CLIs CodexBar finds. Session
- * variables (terminal ids, agent keys) are left out so that callers in
- * different sessions share one reading. Values are hashed, never stored. */
-const ACCOUNT_VARIABLE = /(^HOME$|^PATH$|_HOME$|_CONFIG_DIR$|TOKEN|API_KEY|SECRET|CREDENTIAL|_PROFILE$|_ACCOUNT$|_ORG_ID$|_ORGANIZATION$|_PROJECT_ID$|_PROJECT$|_BASE_URL$|_API_BASE$|_ENDPOINT$|_REGION$|_HOST$|_URL$|COOKIE|_SETTINGS_PATH$|_DATA_DIR$|^CLINE_DIR$|^CLAUDE_CODE_USE_|^CODEXBAR_)/i;
-
-export function cacheKey(
-  client: string,
-  executable: string,
-  environment: Record<string, string>,
-): string {
-  const account = Object.keys(environment)
-    .filter((name) => ACCOUNT_VARIABLE.test(name))
-    .sort()
-    .map((name) => [name, environment[name]]);
-  const digest = createHash("sha256")
-    .update(JSON.stringify([ENTRY_VERSION, client, executable, account]))
-    .digest("hex")
-    .slice(0, 32);
-  return `${client}-${digest}`;
 }
 
 export function defaultCacheDirectory(
@@ -145,7 +131,7 @@ export function cacheTtlMs(environment: NodeJS.ProcessEnv): number {
 export function createDefaultCache(
   environment: NodeJS.ProcessEnv,
   fresh = false,
-): UsageCache | null {
+): FileUsageCache | null {
   const ttlMs = cacheTtlMs(environment);
   if (ttlMs === 0) {
     return null;
@@ -165,7 +151,7 @@ interface Query {
   timeoutMs: number;
 }
 
-export class FileUsageCache implements UsageCache {
+export class FileUsageCache implements UsageCache, StoredCache {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -238,9 +224,17 @@ export class FileUsageCache implements UsageCache {
           // reuse slack is not shared: its message carries timeout advice
           // written for this caller's full timeout, which matches neither
           // that short fetch nor others.
-          const failed = result.status !== "ok" && result.status !== "not-applicable";
+          const failed = isFailure(result);
           if (!failed || given + FAILURE_REUSE_SLACK_MS >= timeoutMs) {
-            this.write(entryPath, { fetchedAtMs, completedAtMs: this.now(), timeoutMs: given, result });
+            const previous = failed ? readEntry(entryPath) : null;
+            this.write(entryPath, {
+              fetchedAtMs,
+              completedAtMs: this.now(),
+              timeoutMs: given,
+              result: withStorableMessage(result),
+              failures: failed ? (previous?.failures ?? 0) + 1 : 0,
+              good: previous && lastGood(previous),
+            });
           }
           return { fetchedAt: new Date(fetchedAtMs), result };
         } finally {
@@ -258,6 +252,46 @@ export class FileUsageCache implements UsageCache {
       }
       const hit = this.readFresh(entryPath, query, deadline);
       if (hit) return hit;
+    }
+  }
+
+  readStored(key: string): StoredRead {
+    const directory = this.usableDirectory();
+    if (directory === null) return { hit: null, refreshDue: false, refusedDirectory: this.options.directory };
+    const entry = readEntry(join(directory, `${key}.json`));
+    const now = this.now();
+    // An entry stamped in the reader's future has no meaningful age.
+    if (entry === null || entry.completedAtMs > now || entry.fetchedAtMs > now) return { hit: null, refreshDue: true };
+    const good = lastGood(entry);
+    const usable = good !== null && good.fetchedAtMs <= now && now - good.fetchedAtMs < PRUNE_AGE_MS ? good : entry;
+    return {
+      hit: { fetchedAt: new Date(usable.fetchedAtMs), result: usable.result },
+      refreshDue: entry.failures === 0
+        ? now - entry.fetchedAtMs >= Math.max(REFRESH_AGE_MS, this.options.ttlMs)
+        : now - entry.completedAtMs >= Math.min(REFRESH_AGE_MS * 2 ** (entry.failures - 1), MAX_RETRY_MS),
+    };
+  }
+
+  claimRefresh(key: string): boolean {
+    const directory = this.usableDirectory();
+    if (directory === null) return false;
+    const lock = this.tryLock(join(directory, `${key}.lock`));
+    // Held: a refresh runs, or another reader is claiming one. Not usable:
+    // nothing could be kept to one refresh.
+    if (typeof lock !== "number") return false;
+    try {
+      // The lock file holds the time of the last claim. The refresh takes
+      // the lock itself once it has started.
+      const age = this.now() - Number(readFileSync(lock, "utf8") || Number.NaN);
+      if (age >= 0 && age < CLAIM_MS) return false;
+      if (!this.readStored(key).refreshDue) return false;
+      ftruncateSync(lock);
+      writeSync(lock, String(this.now()), 0);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      closeSync(lock);
     }
   }
 
@@ -281,7 +315,7 @@ export class FileUsageCache implements UsageCache {
   private readFresh(entryPath: string, query: Query, completedBy = Infinity): CacheHit | null {
     const entry = readEntry(entryPath);
     if (entry === null || entry.completedAtMs > completedBy) return null;
-    const succeeded = entry.result.status === "ok" || entry.result.status === "not-applicable";
+    const succeeded = !isFailure(entry.result);
     const ttl = succeeded ? this.options.ttlMs : Math.min(this.options.ttlMs, FAILURE_TTL_MS);
     // A success ages from when its fetch started, the conservative end. A
     // failure ages from when it ended: a 60 s timeout written with a 15 s
@@ -367,10 +401,6 @@ export class FileUsageCache implements UsageCache {
    * the path (tryLock), so no two processes can hold one key's lock. */
   private prune(directory: string): void {
     const cutoff = this.now() - PRUNE_AGE_MS;
-    // A failed reading is never reused after its 15 s, and its message
-    // may carry CodexBar's error output: it goes at the next prune instead
-    // of sitting on disk for a day.
-    const failureCutoff = this.now() - FAILURE_TTL_MS;
     let names: string[];
     try {
       names = readdirSync(directory);
@@ -387,7 +417,7 @@ export class FileUsageCache implements UsageCache {
       const path = join(directory, name);
       const info = statOrNull(path);
       if (info === null || !info.isFile() || !ownedByMe(info.uid)) continue;
-      if (info.mtimeMs >= (match[2] === ".json" ? failureCutoff : cutoff)) continue;
+      if (info.mtimeMs >= cutoff) continue;
       // A temporary file a day old belongs to a writer that died: no
       // other process uses its unique name. Entries and locks are pruned
       // per key, under that key's lock.
@@ -412,7 +442,7 @@ export class FileUsageCache implements UsageCache {
         const onDisk = statOrNull(lockPath);
         if (onDisk === null || onDisk.ino !== locked.ino || onDisk.dev !== locked.dev) continue;
         const entry = statOrNull(entryPath);
-        if (entry !== null && entry.isFile() && (entry.mtimeMs < cutoff || (entry.mtimeMs < failureCutoff && isFailure(readEntry(entryPath))))) {
+        if (entry !== null && entry.isFile() && entry.mtimeMs < cutoff) {
           removeQuietly(entryPath);
         }
         // The lock goes once its entry is gone and the file itself is old
@@ -440,10 +470,6 @@ function statOrNull(path: string): Stats | null {
   } catch {
     return null;
   }
-}
-
-function isFailure(entry: CacheEntry | null): boolean {
-  return entry !== null && entry.result.status !== "ok" && entry.result.status !== "not-applicable";
 }
 
 function removeQuietly(path: string): void {

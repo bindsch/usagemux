@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { CodexBarBackend, type UsageBackend } from "./backend";
-import { createDefaultCache, type UsageCache } from "./cache";
+import { createDefaultCache, type StoredCache, type UsageCache } from "./cache";
 import {
   CLIENT_TIMEOUT_MS,
   MAX_TIMEOUT_SECONDS,
@@ -11,13 +11,14 @@ import {
 } from "./clients";
 import { formatSnapshotJson, formatSnapshotText, escapeForTerminal } from "./format";
 import { createSnapshot, determineExitCode } from "./snapshot";
+import { REFRESH_TIMEOUT_MS, createStoredSnapshot } from "./stored";
 
 const USAGE_EXIT_CODE = 64;
 const UNEXPECTED_EXIT_CODE = 1;
 const PACKAGE_VERSION = readPackageVersion();
 
 export const HELP_TEXT = `Usage:
-  usagemux snapshot [--client <client> ... | --all] [--format json|text] [--timeout <seconds>] [--fresh]
+  usagemux snapshot [--client <client> ... | --all] [--format json|text] [--timeout <seconds>] [--fresh | --cached]
   usagemux --help | -h
   usagemux snapshot --help | -h
   usagemux --version | -v
@@ -28,6 +29,8 @@ Options:
   --format <format>    Output format: text (default) or json.
   --timeout <seconds>  Override every selected client's timeout: >0 to ${MAX_TIMEOUT_SECONDS} seconds; fractions allowed.
   --fresh             Take a new reading instead of reusing one from the shared cache.
+  --cached            Answer at once from the last stored reading, whatever its age. When a new one
+                      is due, one is taken in the background, limited to ${REFRESH_TIMEOUT_MS / 1000} seconds or --timeout.
 
 With no selection, every supported client is selected, exactly as with --all.
 Default timeouts: ${CLIENT_TIMEOUT_MS.codex / 1000} seconds generally, ${CLIENT_TIMEOUT_MS.claude / 1000} for claude, ${CLIENT_TIMEOUT_MS.agy / 1000} for agy.
@@ -47,6 +50,7 @@ export interface ParsedSnapshotArgs {
   format: "json" | "text";
   timeoutMs?: number;
   fresh: boolean;
+  cached: boolean;
 }
 
 export type ParsedCliArgs =
@@ -65,7 +69,7 @@ export interface CliDependencies {
   io?: CliIo;
   /** Null turns the cache off. Absent: the shared file cache, unless a test
    * injected a backend, whose readings must not reach the real cache. */
-  cache?: UsageCache | null;
+  cache?: (UsageCache & StoredCache) | null;
   environment?: NodeJS.ProcessEnv;
 }
 
@@ -94,6 +98,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
   const clients: Client[] = [];
   let all = false;
   let fresh = false;
+  let cached = false;
   let format: "json" | "text" = "text";
   let timeoutSeconds: number | undefined;
 
@@ -106,6 +111,10 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     }
     if (argument === "--fresh") {
       fresh = true;
+      continue;
+    }
+    if (argument === "--cached") {
+      cached = true;
       continue;
     }
     if (argument === "--client" || argument.startsWith("--client=")) {
@@ -154,6 +163,9 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
   if (all && clients.length > 0) {
     throw new CliUsageError("--all cannot be combined with --client.");
   }
+  if (fresh && cached) {
+    throw new CliUsageError("--fresh cannot be combined with --cached.");
+  }
 
   return {
     kind: "snapshot",
@@ -161,6 +173,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     format,
     timeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1_000,
     fresh,
+    cached,
   };
 }
 
@@ -186,11 +199,10 @@ export async function main(
       : dependencies.backend !== undefined
         ? null
         : createDefaultCache(dependencies.environment ?? process.env, parsed.fresh);
-    const snapshot = await createSnapshot(parsed, {
-      backend: dependencies.backend ?? new CodexBarBackend(),
-      now: dependencies.now,
-      cache,
-    });
+    const backend = dependencies.backend ?? new CodexBarBackend();
+    const snapshot = parsed.cached
+      ? await createStoredSnapshot(parsed, { backend, now: dependencies.now, cache })
+      : await createSnapshot(parsed, { backend, now: dependencies.now, cache });
     io.stdout(
       parsed.format === "json"
         ? formatSnapshotJson(snapshot)

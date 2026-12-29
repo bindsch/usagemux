@@ -439,10 +439,10 @@ describe("CodexBar backend", () => {
       // exists only if it left the process group before the timeout's
       // signals reached it.
       expect(await Bun.file(descendantPidFile).exists()).toBe(true);
-      // 1 s timer + 250 ms grace + at most 2 s cleanup cap; the escaped
+      // 1 s timer + at most 1 s grace + 2 s cleanup cap; the escaped
       // descendant holds the pipe for 10 s, so only the cap can release here.
-      expect(elapsed).toBeGreaterThanOrEqual(3_200);
-      expect(elapsed).toBeLessThan(5_000);
+      expect(elapsed).toBeGreaterThanOrEqual(2_900);
+      expect(elapsed).toBeLessThan(6_000);
     } finally {
       // The descendant left the process group before any signal, so only
       // this test terminates it.

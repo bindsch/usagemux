@@ -1,0 +1,10 @@
+#!/bin/sh
+# Never answers. Like the real CodexBar, it runs its provider CLI in a
+# session of its own. Both write their pid to $USAGEMUX_TEST_COUNTER.
+echo "$$" >> "$USAGEMUX_TEST_COUNTER"
+python3 -c 'import os, time
+os.setsid()
+with open(os.environ["USAGEMUX_TEST_COUNTER"], "a") as handle:
+    handle.write(str(os.getpid()) + "\n")
+time.sleep(60)' &
+wait

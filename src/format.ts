@@ -33,6 +33,7 @@ function formatResult(result: UsageResult): string[] {
     .map(escapeForTerminal);
   const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
   const lines = [`${result.client}: ${result.status}${suffix}`];
+  if (result.fetchedAt) lines.push(`  read at: ${escapeForTerminal(result.fetchedAt)}`);
 
   if (result.status !== "ok") {
     if (result.message) {

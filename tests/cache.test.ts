@@ -331,7 +331,7 @@ describe("shared reading cache", () => {
       const lock = realTryLock(path);
       attempts += 1;
       if (attempts === 2) {
-        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: start + 100, completedAtMs: start + 950, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: start + 100, completedAtMs: start + 950, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
         now = start + 1_000;
       }
       return lock;
@@ -352,7 +352,7 @@ describe("shared reading cache", () => {
     const now = 90_000_000;
     const cache = new FileUsageCache({ directory, ttlMs: 60_000, now: () => now });
     for (const status of ["error", "ok"] as const) {
-      writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now - 1_000, completedAtMs: now + 1_000, timeoutMs: 5_000, result: result(status) }), { mode: 0o600 });
+      writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now - 1_000, completedAtMs: now + 1_000, timeoutMs: 5_000, failures: 0, good: null, result: result(status) }), { mode: 0o600 });
       let fetches = 0;
       await cache.getOrFetch("k", 5_000, async () => { fetches += 1; return result(); }, timedOut);
       expect(fetches).toBe(1);
@@ -367,7 +367,7 @@ describe("shared reading cache", () => {
     const cache = new FileUsageCache({
       directory, ttlMs: 60_000, now: () => now,
       sleep: async () => {
-        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now + 10, completedAtMs: now + 40, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now + 10, completedAtMs: now + 40, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
         now += 100;
       },
     });
@@ -387,7 +387,7 @@ describe("shared reading cache", () => {
       sleep: async () => {
         now += 50;
         if (now - 76_000_000 >= 100) {
-          writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now, completedAtMs: now + 1, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+          writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now, completedAtMs: now + 1, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
           release();
           now += 1;
         }
@@ -474,21 +474,17 @@ describe("shared reading cache", () => {
     expect(existsSync(join(directory, `${key}.json`))).toBe(true);
   });
 
-  test("a failed reading past its 15 s is deleted at the next prune; a success stays", async () => {
-    // Regression (review round 12): a failure's message (CodexBar's error
-    // output) sat on disk for a day after it could no longer be reused.
+  test("a failure is remembered past its 15 s, so its retry interval can grow", async () => {
+    // Regression (2026-12-29): the next prune deleted a failure after 15 s,
+    // and with it the count of failures and the last good reading.
     resetPruneState();
     const past = (Date.now() - FAILURE_TTL_MS - 5_000) / 1_000;
     const failed = `codex-${"7".repeat(32)}`;
-    const succeeded = `codex-${"6".repeat(32)}`;
-    for (const [key, status] of [[failed, "error"], [succeeded, "ok"]] as const) {
-      const path = join(directory, `${key}.json`);
-      writeFileSync(path, JSON.stringify({ version: 4, key, fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: result(status) }), { mode: 0o600 });
-      utimesSync(path, past, past);
-    }
+    const path = join(directory, `${failed}.json`);
+    writeFileSync(path, JSON.stringify({ version: 5, key: failed, fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 3, good: null, result: result("error") }), { mode: 0o600 });
+    utimesSync(path, past, past);
     await new FileUsageCache({ directory, ttlMs: 60_000 }).getOrFetch("k", 1_000, async () => result(), timedOut);
-    expect(existsSync(join(directory, `${failed}.json`))).toBe(false);
-    expect(existsSync(join(directory, `${succeeded}.json`))).toBe(true);
+    expect(readEntry(path)?.failures).toBe(3);
   });
 
   test("an entry that is a FIFO reads as a miss without blocking", () => {
@@ -551,7 +547,7 @@ describe("shared reading cache", () => {
       directory, ttlMs: 60_000, now: () => now,
       sleep: async () => {
         now += 1_500;
-        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now, completedAtMs: now, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+        writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now, completedAtMs: now, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
       },
     });
     const hit = await cache.getOrFetch("k", 1_000, async () => result(), timedOut);
@@ -677,7 +673,7 @@ describe("shared reading cache", () => {
     // (review round 6): a fetch that began before the caller (perhaps for
     // the previous account) and merely ended after it was accepted.
     const now = 97_000_000;
-    writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now - 15, completedAtMs: now - 10, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+    writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now - 15, completedAtMs: now - 10, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
     let fetches = 0;
     const fetch = async () => { fetches += 1; return result(); };
     await new FileUsageCache({ directory, ttlMs: 60_000, fresh: true, freshSince: now - 20, now: () => now }).getOrFetch("k", 5_000, fetch, timedOut);
@@ -708,7 +704,7 @@ describe("shared reading cache", () => {
       directory, ttlMs: 60_000, now: () => now,
       sleep: async (ms) => {
         now += ms;
-        writeFileSync(entry, JSON.stringify({ version: 4, key: "k", fetchedAtMs: now, completedAtMs: now, timeoutMs: 5_000, result: result() }), { mode: 0o600 });
+        writeFileSync(entry, JSON.stringify({ version: 5, key: "k", fetchedAtMs: now, completedAtMs: now, timeoutMs: 5_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
       },
     });
     await cache.getOrFetch("k", 5_000, async () => { fetches += 1; return result(); }, timedOut);
@@ -741,13 +737,13 @@ describe("shared reading cache", () => {
     expect(readEntry(path)).toBeNull();
     writeFileSync(path, JSON.stringify({ version: 1, fetchedAtMs: 1, result: result() }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
-    writeFileSync(path, JSON.stringify({ version: 2, fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: result() }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 2, fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: result() }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
-    writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: { client: "codex" } }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: { client: "codex" } }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
-    writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: 1, completedAtMs: 1, result: result() }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: 1, completedAtMs: 1, result: result() }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
-    writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: result() }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: result() }), { mode: 0o600 });
     expect(readEntry(path)?.fetchedAtMs).toBe(1);
     chmodSync(path, 0o666);
     expect(readEntry(path)).toBeNull();
@@ -758,22 +754,22 @@ describe("shared reading cache", () => {
     // and crashed the text formatter; any string passed as a status.
     const path = join(directory, "e.json");
     const entry = (patch: Record<string, unknown>) =>
-      writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: { ...result(), ...patch } }), { mode: 0o600 });
+      writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: { ...result(), ...patch } }), { mode: 0o600 });
     const window = { kind: "session", usedPercent: 10, remainingPercent: 90, windowMinutes: 300, resetsAt: null, placeholder: false };
     entry({ windows: [window], credits: { remaining: 5, unit: "usd" } });
     expect(readEntry(path)).not.toBeNull();
     // Regression (review round 10): an entry renamed to another key (by
     // whoever can write the directory's parent) is not served for it.
-    writeFileSync(path, JSON.stringify({ version: 4, key: "other", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: result() }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "other", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: result() }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
     // Regression (review round 10): a finite time outside the Date range
     // made toISOString throw.
-    writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: -1e20, completedAtMs: 1, timeoutMs: 1, result: result() }), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: -1e20, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: result() }), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
     // Regression (review round 9): Infinity metadata never expired.
-    writeFileSync(path, `{"version":4,"key":"e","fetchedAtMs":1,"completedAtMs":1e400,"timeoutMs":1e400,"result":${JSON.stringify(result())}}`, { mode: 0o600 });
+    writeFileSync(path, `{"version":5,"key":"e","fetchedAtMs":1,"completedAtMs":1e400,"timeoutMs":1e400,"failures":0,"good":null,"result":${JSON.stringify(result())}}`, { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
-    writeFileSync(path, JSON.stringify({ version: 4, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, result: { ...result(), credits: { remaining: 0, unit: "usd" } } }).replace('"remaining":0', '"remaining":1e400'), { mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ version: 5, key: "e", fetchedAtMs: 1, completedAtMs: 1, timeoutMs: 1, failures: 0, good: null, result: { ...result(), credits: { remaining: 0, unit: "usd" } } }).replace('"remaining":0', '"remaining":1e400'), { mode: 0o600 });
     expect(readEntry(path)).toBeNull();
     for (const patch of [
       { windows: [null] }, { windows: [{ ...window, usedPercent: "10" }] }, { windows: [{ ...window, placeholder: 1 }] },
@@ -786,7 +782,7 @@ describe("shared reading cache", () => {
 
   test("a reading from the future is not trusted", async () => {
     const now = 40_000_000;
-    writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 4, key: "k", fetchedAtMs: now + 5_000, completedAtMs: now + 5_000, timeoutMs: 1_000, result: result() }), { mode: 0o600 });
+    writeFileSync(join(directory, "k.json"), JSON.stringify({ version: 5, key: "k", fetchedAtMs: now + 5_000, completedAtMs: now + 5_000, timeoutMs: 1_000, failures: 0, good: null, result: result() }), { mode: 0o600 });
     let fetches = 0;
     await new FileUsageCache({ directory, ttlMs: 60_000, now: () => now })
       .getOrFetch("k", 1_000, async () => { fetches += 1; return result(); }, timedOut);
@@ -795,14 +791,48 @@ describe("shared reading cache", () => {
 });
 
 describe("cache key and settings", () => {
-  test("endpoint and organization selectors are part of the key", () => {
-    // Regression (review round 5): OPENAI_ORG_ID and ANTHROPIC_BASE_URL
-    // reach CodexBar but did not change the key.
-    const base = cacheKey("codex", "/bin/codexbar", { HOME: "/h" });
-    for (const name of ["PATH", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "ANTHROPIC_BASE_URL", "AZURE_OPENAI_ENDPOINT", "OPENAI_API_BASE",
-      // Regression (review round 11): CodexBar's own endpoint overrides.
-      "QWEN_CLOUD_HOST", "QWEN_CLOUD_QUOTA_URL", "Z_AI_API_HOST", "Z_AI_QUOTA_URL"]) {
-      expect(cacheKey("codex", "/bin/codexbar", { HOME: "/h", [name]: "x" })).not.toBe(base);
+  test("a client's own endpoint and account selectors are part of its key", () => {
+    // Regression (review rounds 5, 7 and 11): variables that reach CodexBar
+    // did not change the key.
+    const selectors = {
+      codex: ["CODEX_HOME", "OPENAI_API_KEY", "OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "AZURE_OPENAI_ENDPOINT", "OPENAI_API_BASE"],
+      claude: ["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_REGION",
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUD_ML_PROJECT_ID", "SOME_NEW_GATEWAY_API_KEY"],
+      qwen: ["QWEN_CLOUD_COOKIE", "QWEN_CLOUD_HOST", "QWEN_CLOUD_QUOTA_URL"],
+      cline: ["CLINE_PROVIDER_SETTINGS_PATH", "CLINE_DATA_DIR", "CLINE_DIR", "CLINEPASS_API_KEY"],
+      zai: ["Z_AI_API_KEY", "Z_AI_API_HOST", "Z_AI_QUOTA_URL", "GLM_API_KEY", "ZHIPUAI_API_KEY", "BIGMODEL_API_KEY"],
+      kimi: ["KIMI_CODE_API_KEY", "KIMI_CODE_HOME", "KIMI_CODE_BASE_URL"],
+      copilot: ["COPILOT_API_TOKEN"], droid: ["FACTORY_API_KEY"], agy: ["GEMINI_CLI_HOME"],
+      gemini: ["GEMINI_OAUTH_CLIENT_SECRET", "GEMINI_API_KEY"],
+      opencode: ["CODEXBAR_OPENCODE_WORKSPACE_ID", "XDG_DATA_HOME"],
+    } as const;
+    for (const [client, names] of Object.entries(selectors)) {
+      const key = (environment: Record<string, string>) => cacheKey(client as keyof typeof selectors, "/bin/codexbar", { HOME: "/h", ...environment });
+      for (const name of names) {
+        expect([name, key({ [name]: "x" }) !== key({})]).toEqual([name, true]);
+      }
+    }
+  });
+
+  test("a client without a provider adds nothing to the key's variables", () => {
+    // Regression (review 2026-12-29): a missing entry put "undefined" into
+    // the pattern, so UNDEFINED_TOKEN split the key.
+    const base = cacheKey("pi", "/bin/codexbar", { HOME: "/h" });
+    for (const name of ["UNDEFINED_TOKEN", "NULL_TOKEN", "OPENAI_API_KEY"]) {
+      expect(cacheKey("pi", "/bin/codexbar", { HOME: "/h", [name]: "x" })).toBe(base);
+    }
+    expect(cacheKey("pi", "/bin/codexbar", { HOME: "/h2" })).not.toBe(base);
+  });
+
+  test("callers in different sessions share a key", () => {
+    // Regression (2026-12-29): PATH, another provider's credentials and
+    // Claude Code's per-session token split the readings. One Mac held 28
+    // codex and 23 zai readings, so most callers paid for a fetch.
+    const session = (id: string) => ({
+      HOME: "/h", PATH: `/sessions/${id}/bin:/bin`, CLAUDE_CODE_MESSAGING_TOKEN: id, CLAUDE_CODE_SESSION_ACCESS_TOKEN: id,
+    });
+    for (const client of ["claude", "codex", "zai", "agy"] as const) {
+      expect(cacheKey(client, "/bin/codexbar", session("a"))).toBe(cacheKey(client, "/bin/codexbar", session("b")));
     }
   });
 
@@ -811,7 +841,7 @@ describe("cache key and settings", () => {
     const key = cacheKey("claude", "/x/codexbar", base);
     expect(cacheKey("claude", "/x/codexbar", { ...base, AGENTSTAT_KEY: "s1", TERM_SESSION_ID: "t" })).toBe(key);
     expect(cacheKey("claude", "/x/codexbar", { ...base, CLAUDE_CONFIG_DIR: "/other" })).not.toBe(key);
-    expect(cacheKey("claude", "/x/codexbar", { ...base, OPENAI_API_KEY: "k" })).not.toBe(key);
+    expect(cacheKey("claude", "/x/codexbar", { ...base, ANTHROPIC_API_KEY: "k" })).not.toBe(key);
     expect(cacheKey("claude", "/x/codexbar", { ...base, HOME: "/h2" })).not.toBe(key);
     expect(cacheKey("claude", "/y/codexbar", base)).not.toBe(key);
     expect(cacheKey("codex", "/x/codexbar", base)).not.toBe(key);
@@ -831,16 +861,6 @@ describe("cache key and settings", () => {
     expect(cacheTtlMs({ USAGEMUX_CACHE_TTL: "86400" })).toBe(86_400_000);
     expect(createDefaultCache({ USAGEMUX_CACHE_TTL: "0" })).toBeNull();
     expect(createDefaultCache({ USAGEMUX_CACHE_DIR: directory })).toBeInstanceOf(FileUsageCache);
-  });
-
-  test("provider-selection variables are part of the key", () => {
-    // Regression (review round 7): QWEN_CLOUD_COOKIE, CLINE_* and the
-    // Claude Code provider switches did not change the key.
-    const base = cacheKey("qwen", "/bin/codexbar", { HOME: "/h" });
-    for (const name of ["QWEN_CLOUD_COOKIE", "CLINE_PROVIDER_SETTINGS_PATH", "CLINE_DATA_DIR", "CLINE_DIR",
-      "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_REGION"]) {
-      expect(cacheKey("qwen", "/bin/codexbar", { HOME: "/h", [name]: "x" })).not.toBe(base);
-    }
   });
 
   test("Linux locking falls back from glibc's libc name to musl's", () => {

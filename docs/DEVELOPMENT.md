@@ -41,6 +41,11 @@ mitigation. The repository has no separate lint or documentation-check
 target. `make coverage` is a separate coverage report. Neither command
 requires a real CodexBar installation or provider login.
 
+`tests/release-gate.test.ts` runs the table in
+[the requirements](REQUIREMENTS.md#what-the-release-gate-proves) against the
+real launcher, as part of `make check`. Its 0.5-second limit holds for an idle
+machine, so it takes the fastest of up to five reads.
+
 Tests use fake backends and local executable fixtures. They create and remove
 temporary directories, change fixture permissions, and launch fixture
 processes to test failure and termination behavior. The launcher test needs
@@ -68,6 +73,9 @@ repository or required by `make check`.
 | `src/normalize*.ts`, `src/types.ts` | Upstream normalization (entry point, windows, dates, shared readers) and public data types. |
 | `src/snapshot.ts` | Concurrent collection and provider statuses. |
 | `src/cache.ts` | Readings shared across processes: TTL, locking, trust checks. |
+| `src/cache-key.ts` | Which environment variables split a client's readings. |
+| `src/stored.ts` | Stored reads (`--cached`) and the background refresh they start. |
+| `src/process-tree.ts` | Ending CodexBar with all its descendants. |
 | `src/cache-entry.ts` | The shared reading's file format: version, key, and validation on read. |
 | `src/flock.ts` | Non-blocking exclusive `flock` through `bun:ffi`; the kernel frees it when the holder dies. |
 | `src/format.ts` | Text and JSON formatting. |

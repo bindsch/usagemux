@@ -35,6 +35,9 @@ export interface UsageResult {
   subscriptionRenewsAt: string | null;
   subscriptionExpiresAt: string | null;
   message: string | null;
+  /** Only in a stored read (`--cached`): when this reading was taken; null
+   * when there is none. */
+  fetchedAt?: string | null;
 }
 
 export interface UsageSnapshot {

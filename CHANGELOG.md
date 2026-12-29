@@ -7,6 +7,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- `usagemux snapshot --cached` answers at once from the last stored reading,
+  whatever its age, and never waits for a provider. Each result has a
+  `fetchedAt` time. When a reading is due, one background refresh per client
+  is started. A reading is due after 10 minutes; after failures the interval
+  grows from 10 to at most 60 minutes.
+- `docs/REQUIREMENTS.md`, and `tests/release-gate.test.ts`, which proves its
+  release-gate table as part of `make check`.
+
+### Fixed
+
+- Callers in different sessions share readings. `PATH`, other providers'
+  variables, and Claude Code's per-session token were part of every key, so
+  most sessions had a cache of their own and waited for their own fetch.
+- The timeout ends the provider CLIs of a CodexBar call too. They run in
+  process groups of their own and used to keep running. This is a best effort: see
+  `docs/BACKEND.md` for what can outlive it.
+- Stopping usagemux with SIGTERM, SIGINT, or SIGHUP ends the CodexBar call it
+  started. The call used to keep running, and the next caller started another.
+
+### Changed
+
+- At a timeout, processes get up to 1 second after SIGTERM instead of 250 ms,
+  so that a provider CLI can finish saving a refreshed login.
+- CodexBar's error text is no longer written to the cache. A caller that
+  reuses another caller's failure sees a fixed message instead.
+- A failed reading stays in the cache for up to a day instead of being
+  deleted after 15 seconds. `snapshot` without
+  `--cached` still reuses it only for 15 seconds.
+- Readings stored by 1.2.0 are not reused.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added

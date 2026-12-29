@@ -43,7 +43,7 @@ produce no JSON. Exit zero does not imply successful provider measurements.
 }
 ```
 
-Every field below is present. Arrays are never null. Normalized timestamps
+Every field below is present, except `fetchedAt`. Arrays are never null. Normalized timestamps
 are ISO 8601 UTC strings. Missing optional upstream values generally become null.
 
 | Field | Type | Meaning |
@@ -62,6 +62,7 @@ are ISO 8601 UTC strings. Missing optional upstream values generally become null
 | `subscriptionRenewsAt` | timestamp string or null | Subscription renewal date; null when absent or status is not `ok`. |
 | `subscriptionExpiresAt` | timestamp string or null | Subscription expiry date; null when absent or status is not `ok`. |
 | `message` | string or null | Null for `ok`; explanation for other statuses. Upstream errors can supply an empty string. |
+| `fetchedAt` | timestamp string or null | Present only in a [stored read](CLI.md#stored-reads) (`--cached`): when this result was read; null when there is no stored reading. With several clients, `generatedAt` is the oldest of these, so judge each result by its own `fetchedAt`. |
 | `windows[].kind` | string | Extensible identifier; consumers must accept unfamiliar kinds. |
 | `windows[].usedPercent` | number or null | Used percentage clamped to 0–100 and rounded to two decimals; null when unknown. |
 | `windows[].remainingPercent` | number or null | Remaining percentage clamped to 0–100 and rounded to two decimals; null when unknown. |

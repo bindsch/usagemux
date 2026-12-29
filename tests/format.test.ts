@@ -48,6 +48,14 @@ describe("escapeForTerminal", () => {
 });
 
 describe("formatSnapshotText", () => {
+  test("escapes the time of a stored reading, which comes from a file", () => {
+    const text = formatSnapshotText({ schemaVersion: 1, generatedAt: "2026-12-29T00:00:00.000Z", results: [{
+      client: "codex", provider: "codex", status: "ok", source: null, account: null, plan: null, message: null, credits: null, windows: [],
+      subscriptionExpiresAt: null, subscriptionRenewsAt: null, fetchedAt: "fake\u001b[31m" }] } as never);
+    expect(text).toContain("read at: fake");
+    expect(text).not.toContain("\u001b");
+  });
+
   test("escapes provider-controlled plan and account fields", () => {
     const text = formatSnapshotText(
       snapshot([result({ plan: `${ESC}[2JPro`, account: `${ESC}]0;title` })]),
