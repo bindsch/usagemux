@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
 ### Added
 
 - `usagemux snapshot --cached` answers at once from the last stored reading,
@@ -323,7 +325,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Normalization of quota windows, credits, and subscription renewal/expiry
   across providers.
 
-[Unreleased]: https://github.com/bindsch/usagemux/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/bindsch/usagemux/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/bindsch/usagemux/releases/tag/v1.3.0
 [1.2.0]: https://github.com/bindsch/usagemux/releases/tag/v1.2.0
 [1.1.0]: https://github.com/bindsch/usagemux/releases/tag/v1.1.0
 [1.0.1]: https://github.com/bindsch/usagemux/releases/tag/v1.0.1
